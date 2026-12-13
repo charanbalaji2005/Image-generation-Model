@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:acige_ondevice/acige_ondevice.dart';
 import 'package:flutter/foundation.dart';
 
 import 'api_client.dart';
@@ -25,6 +26,7 @@ const stageLabels = <String, String>{
   'planning': 'Planning edit',
   'saving': 'Saving output',
   'downloading': 'Downloading result',
+  'cancelling': 'Cancelling',
 };
 
 /// Drives one server job and exposes its *reported* progress. Nothing here is
@@ -52,6 +54,7 @@ class JobController extends ChangeNotifier {
   DateTime? _started;
   Timer? _ticker;
   StreamSubscription<Map<String, dynamic>>? _sub;
+  bool _local = false;
 
   Duration get elapsed => _started == null ? Duration.zero : DateTime.now().difference(_started!);
   bool get busy => phase == JobPhase.submitting || phase == JobPhase.running;
@@ -74,6 +77,95 @@ class JobController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Generates [count] images on this phone (seeds [seed], [seed]+1, ...) and saves them to the
+  /// gallery. Progress comes from the native engine's stage/step events.
+  Future<List<GalleryItem>> runLocal({
+    required String prompt,
+    required String fullPrompt,
+    required int seed,
+    required int width,
+    required int height,
+    int steps = 4,
+    int count = 1,
+    Uint8List? initImage,
+    double strength = 0.6,
+    String backend = 'auto',
+  }) async {
+    final engine = OnDeviceEngine.instance;
+    reset();
+    _local = true;
+    phase = JobPhase.running;
+    stage = 'started';
+    activeModel = 'sd15_mobile';
+    _started = DateTime.now();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => notifyListeners());
+    notifyListeners();
+    final completer = Completer<List<GalleryItem>>();
+    _sub = engine.progress.listen((ev) {
+      if (ev['type'] == 'stage' && count > 1) {
+        ev = {...ev, 'message': 'Image ${outputs.length + 1} of $count · ${ev['message'] ?? ''}'};
+      }
+      _onEvent(ev, 'generation', null, prompt, completer);
+    });
+    final saved = <GalleryItem>[];
+    try {
+      for (var i = 0; i < count; i++) {
+        final r = await engine.generate(
+          prompt: fullPrompt,
+          seed: seed + i,
+          width: width,
+          height: height,
+          steps: steps,
+          initImage: initImage,
+          strength: strength,
+          backend: backend,
+        );
+        stage = 'saving';
+        notifyListeners();
+        saved.add(await gallery.add(
+          r.png,
+          kind: 'generation',
+          prompt: prompt,
+          model: 'sd15_mobile',
+          seed: r.seed,
+          width: r.width,
+          height: r.height,
+          meta: {
+            'engine': 'on-device',
+            'model': 'sd15_mobile',
+            'prompt': fullPrompt,
+            'seed': r.seed,
+            'steps': r.steps,
+            'width': r.width,
+            'height': r.height,
+            if (initImage != null) 'reference_strength': strength,
+            'timings': r.timings,
+            'threads': r.raw['threads'],
+            if (r.raw['backend_summary'] != null) 'backend': r.raw['backend_summary'],
+            if (r.raw['providers_active'] != null) 'providers_active': r.raw['providers_active'],
+            if (r.raw['cpu_soc'] != null) 'cpu_soc': r.raw['cpu_soc'],
+            if (r.raw['gpu_name'] != null) 'gpu_name': r.raw['gpu_name'],
+            if (r.raw['npu_available'] != null) 'npu_available': r.raw['npu_available'],
+          },
+        ));
+        outputs = List.of(saved);
+      }
+      _stop(JobPhase.done);
+      if (!completer.isCompleted) completer.complete(saved);
+    } on OnDeviceException catch (e) {
+      if (e.cancelled) {
+        outputs = saved;
+        _stop(JobPhase.cancelled);
+        if (!completer.isCompleted) completer.complete(saved);
+      } else {
+        _fail(e.message, completer);
+      }
+    } catch (e) {
+      _fail('$e', completer);
+    }
+    return completer.future;
+  }
+
   /// Submits a job, follows its events, downloads the images into the gallery.
   Future<List<GalleryItem>> run(
     Future<String> Function() submit, {
@@ -82,6 +174,7 @@ class JobController extends ChangeNotifier {
     String fallbackPrompt = '',
   }) async {
     reset();
+    _local = false;
     phase = JobPhase.submitting;
     stage = 'queued';
     _started = DateTime.now();
@@ -206,8 +299,16 @@ class JobController extends ChangeNotifier {
   }
 
   Future<void> cancel() async {
+    if (!busy) return;
+    if (_local) {
+      stage = 'cancelling';
+      message = 'Stopping after the current operation';
+      notifyListeners();
+      await OnDeviceEngine.instance.cancel();
+      return;
+    }
     final id = jobId;
-    if (id == null || !busy) return;
+    if (id == null) return;
     try {
       await api.cancelJob(id);
     } catch (_) {

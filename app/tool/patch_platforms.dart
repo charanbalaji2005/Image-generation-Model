@@ -5,7 +5,7 @@
 //
 // * Android: INTERNET permission, cleartext HTTP for the local-network server,
 //   legacy storage permission for saving to Photos on Android 9 and older,
-//   app label.
+//   app label, .onnx stored uncompressed (bundled on-device model), 4 GB Gradle heap.
 // * macOS: outgoing network entitlement (sandbox) and user-selected file access.
 import 'dart:io';
 
@@ -39,12 +39,49 @@ int _android() {
     s = s.replaceFirst('<application', '<application\n        android:usesCleartextTraffic="true"');
   }
   s = s.replaceFirst(RegExp(r'android:label="[^"]*"'), 'android:label="ACIGE Studio"');
+  var changed = 0;
   if (s != before) {
     f.writeAsStringSync(s);
     stdout.writeln('Updated ${f.path}');
-    return 1;
+    changed++;
   }
-  return 0;
+  changed += _androidGradle();
+  return changed;
+}
+
+/// The bundled on-device model pack (~1.1 GB of .onnx in the acige_ondevice plugin's assets)
+/// must be stored uncompressed in the APK so the engine can memory-map it straight from the APK
+/// (no extraction, no second copy on the phone). Packaging it also needs a larger Gradle heap.
+int _androidGradle() {
+  var changed = 0;
+  final g = File('android/app/build.gradle.kts');
+  if (g.existsSync()) {
+    var s = g.readAsStringSync();
+    if (!s.contains('noCompress')) {
+      s = s.replaceFirst(
+        RegExp(r'android \{\r?\n'),
+        'android {\n'
+        '    // On-device model pack: keep .onnx stored so it is memory-mapped from the APK.\n'
+        '    androidResources {\n'
+        '        noCompress += listOf("onnx")\n'
+        '    }\n\n',
+      );
+      g.writeAsStringSync(s);
+      stdout.writeln('Updated ${g.path}');
+      changed++;
+    }
+  }
+  final p = File('android/gradle.properties');
+  if (p.existsSync()) {
+    var s = p.readAsStringSync();
+    final patched = s.replaceFirst(RegExp(r'-Xmx\d+[GgMm]'), '-Xmx4G');
+    if (patched != s) {
+      p.writeAsStringSync(patched);
+      stdout.writeln('Updated ${p.path}');
+      changed++;
+    }
+  }
+  return changed;
 }
 
 int _macos(String path) {

@@ -47,7 +47,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) => context.read<SettingsStore>().refreshConnection());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final s = context.read<SettingsStore>();
+      s.refreshDevice();
+      s.refreshConnection();
+    });
   }
 
   @override
@@ -58,7 +62,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) context.read<SettingsStore>().refreshConnection();
+    if (state == AppLifecycleState.resumed) {
+      final s = context.read<SettingsStore>();
+      s.refreshDevice();
+      s.refreshConnection();
+    }
   }
 
   @override

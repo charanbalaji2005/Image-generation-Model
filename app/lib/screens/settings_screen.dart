@@ -1,3 +1,4 @@
+import 'package:acige_ondevice/acige_ondevice.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -24,6 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _url = TextEditingController(text: context.read<SettingsStore>().serverUrl);
   final _code = TextEditingController();
   bool _pairing = false;
+  bool _loading = false;
 
   @override
   void dispose() {
@@ -53,6 +55,141 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _loadModel() async {
+    final s = context.read<SettingsStore>();
+    setState(() => _loading = true);
+    try {
+      final st = await OnDeviceEngine.instance.load(backend: s.mobileBackend);
+      if (mounted) toast(context, 'Model loaded in ${st.loadSeconds?.toStringAsFixed(1) ?? '?'}s (${st.backendSummary})');
+    } on OnDeviceException catch (e) {
+      if (mounted) toast(context, e.message);
+    } finally {
+      await s.refreshDevice();
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _unloadModel() async {
+    await OnDeviceEngine.instance.unload();
+    if (mounted) await context.read<SettingsStore>().refreshDevice();
+  }
+
+  Widget _hwRow(IconData icon, String label, String value, ThemeData t, Color muted) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, size: 16, color: muted),
+        const SizedBox(width: 8),
+        SizedBox(width: 44, child: Text(label, style: t.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600))),
+        Expanded(child: Text(value, style: t.textTheme.bodySmall?.copyWith(color: muted))),
+      ]),
+    );
+  }
+
+  Widget _onDevice(SettingsStore s, ThemeData t, Color muted) {
+    final d = s.device;
+    final installed = d?.installed == true;
+    return Glass(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'phone', icon: Icon(Icons.phone_android_outlined), label: Text('On this phone')),
+            ButtonSegment(value: 'server', icon: Icon(Icons.dns_outlined), label: Text('PC server')),
+          ],
+          selected: {s.engine},
+          showSelectedIcon: false,
+          onSelectionChanged: (v) => s.setEngine(v.first),
+        ),
+        const SizedBox(height: 14),
+        Row(children: [
+          Icon(installed ? Icons.check_circle_outline : Icons.error_outline,
+              color: installed ? t.colorScheme.primary : t.colorScheme.error),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(installed ? d!.name : 'On-device model not installed', style: t.textTheme.titleMedium),
+          ),
+          IconButton(tooltip: 'Check again', onPressed: s.refreshDevice, icon: const Icon(Icons.refresh)),
+        ]),
+        if (d != null && d.ramTotalMb > 0) ...[
+          const SizedBox(height: 4),
+          if (installed)
+            _hwRow(
+              Icons.storage_outlined,
+              'Model',
+              '${(d.sizeBytes / 1e9).toStringAsFixed(2)} GB bundled in APK'
+              '${d.loaded ? ' · loaded${d.loadSeconds != null ? ' in ${d.loadSeconds!.toStringAsFixed(1)}s' : ''}' : ''}',
+              t,
+              muted,
+            ),
+          _hwRow(Icons.memory_outlined, 'RAM', d.ramSummary, t, muted),
+          _hwRow(Icons.developer_board_outlined, 'CPU', d.cpuSummary, t, muted),
+          _hwRow(Icons.videocam_outlined, 'GPU', d.gpuSummary, t, muted),
+          _hwRow(Icons.auto_awesome_outlined, 'NPU', d.npuSummary, t, muted),
+          if (d.backendSummary.isNotEmpty)
+            _hwRow(Icons.bolt_outlined, 'Run', d.backendSummary, t, muted),
+          if (!d.ramSufficient) ...[
+            const SizedBox(height: 6),
+            Text(
+              'This phone has under 6 GB of RAM. The model needs about 1.3 GB while it runs; close other apps '
+              'and prefer the smaller sizes if generation fails.',
+              style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.error),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Text('Compute accelerator', style: t.textTheme.labelMedium?.copyWith(color: muted)),
+          const SizedBox(height: 6),
+          ChoicePills<String>(
+            values: const ['auto', 'nnapi', 'cpu'],
+            selected: s.mobileBackend,
+            label: (v) => switch (v) {
+              'auto' => 'Auto (CPU + NPU)',
+              'nnapi' => 'NPU / GPU (NNAPI)',
+              _ => 'CPU only',
+            },
+            onSelected: (v) {
+              s.tap();
+              s.setMobileBackend(v);
+            },
+          ),
+        ],
+        if (!installed && d != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            'This APK was built without the model pack. Install the full APK, or copy the pack folder built by '
+            'server/scripts/build_mobile_pack.py to:\n${d.packDir}',
+            style: t.textTheme.bodySmall?.copyWith(color: muted),
+          ),
+        ],
+        if (installed) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: FilledButton.tonal(
+                onPressed: _loading || d!.loaded ? null : _loadModel,
+                child: _loading
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Text('Load now'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: d!.loaded && !_loading ? _unloadModel : null,
+                child: const Text('Free memory'),
+              ),
+            ),
+          ]),
+        ],
+        const SizedBox(height: 10),
+        Text(
+          'Stable Diffusion 1.5 distilled to 4 steps (LCM), 8-bit weights and the TAESD decoder. Probes phone RAM, '
+          'CPU, GPU (Vulkan/GLES) and NPU (NNAPI) and routes ONNX Runtime cleanly without leaving the device.',
+          style: t.textTheme.bodySmall?.copyWith(color: muted),
+        ),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.watch<SettingsStore>();
@@ -69,6 +206,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
               child: Text('Settings', style: t.textTheme.headlineSmall),
             ),
+            if (OnDeviceEngine.supported) ...[
+              const SectionLabel('On this phone'),
+              _onDevice(s, t, muted),
+            ],
             const SectionLabel('Image server'),
             Glass(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -146,17 +287,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   enabled: online,
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AdaptersScreen())),
                 ),
-                const Divider(indent: 16, endIndent: 16),
-                ListTile(
-                  leading: const Icon(Icons.phone_android_outlined),
-                  title: const Text('On-device generation'),
-                  subtitle: Text(
-                    'Not available in this version. None of the four models has passed on-device tests yet, so '
-                    'generation runs on your own GPU server.',
-                    style: TextStyle(color: muted),
-                  ),
-                  enabled: false,
-                ),
               ]),
             ),
             const SectionLabel('Default quality'),
@@ -200,7 +330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             Glass(
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Text(
-                  'Images and their metadata are stored only on this device and on your own server. Nothing is '
+                  'Images and their metadata are stored only on this device and, in PC server mode, on your own server. Nothing is '
                   'uploaded anywhere else, and your images are never used for training unless you add them to a '
                   'training set yourself.',
                   style: t.textTheme.bodySmall?.copyWith(color: muted),

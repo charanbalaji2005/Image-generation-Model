@@ -72,6 +72,7 @@ const resolutions = <(String, int?)>[
 const modelNames = <String, String>{
   'auto': 'Auto',
   'sd15': 'Stable Diffusion 1.5',
+  'sd15_mobile': 'SD 1.5 LCM (on this phone)',
   'sana': 'Sana 0.6B',
   'pixart': 'PixArt-Alpha',
   'wurstchen': 'Würstchen v2',

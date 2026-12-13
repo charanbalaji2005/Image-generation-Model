@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:acige_ondevice/acige_ondevice.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -50,6 +51,7 @@ class _CreateScreenState extends State<CreateScreen> {
   Uint8List? _reference;
   double _referenceStrength = 0.5;
   bool _advanced = false;
+  int _phoneSteps = 4;
 
   List<Map<String, dynamic>> _models = const [];
   List<Map<String, dynamic>> _adapterList = const [];
@@ -85,7 +87,9 @@ class _CreateScreenState extends State<CreateScreen> {
       _prompt.text = r['prompt'] as String? ?? _prompt.text;
       _style = 'none';
       if (r['seed'] != null) _seed.text = '${r['seed']}';
-      if (r['model'] is String && modelNames.containsKey(r['model'])) _model = r['model'] as String;
+      if (r['model'] is String && modelNames.containsKey(r['model']) && r['model'] != 'sd15_mobile') {
+        _model = r['model'] as String;
+      }
       if (r['negative_prompt'] is String) _negative.text = r['negative_prompt'] as String;
     });
     if (auto) WidgetsBinding.instance.addPostFrameCallback((_) => _generate());
@@ -179,6 +183,7 @@ class _CreateScreenState extends State<CreateScreen> {
       toast(context, 'Describe the image first');
       return;
     }
+    if (settings.onPhone) return _generateOnPhone(settings, prompt);
     if (settings.status != ConnectionStatus.online) {
       toast(context, 'Not connected to your ACIGE server. Check Settings.');
       return;
@@ -221,9 +226,196 @@ class _CreateScreenState extends State<CreateScreen> {
     }
   }
 
+  Future<void> _generateOnPhone(SettingsStore settings, String prompt) async {
+    if (settings.device?.installed != true) {
+      await settings.refreshDevice();
+      if (!mounted) return;
+      if (settings.device?.installed != true) {
+        toast(context, 'The on-device model is not installed. See Settings > On this phone.');
+        return;
+      }
+    }
+    settings.impact();
+    FocusScope.of(context).unfocus();
+    final style = styles.firstWhere((s) => s.id == _style);
+    final fullPrompt = style.suffix.isEmpty ? prompt : '$prompt, ${style.suffix}';
+    final (w, h) = _phoneSize();
+    final seed = int.tryParse(_seed.text.trim()) ?? Random().nextInt(1 << 31);
+    final items = await _job
+        .runLocal(
+          prompt: prompt,
+          fullPrompt: fullPrompt,
+          seed: seed,
+          width: w,
+          height: h,
+          steps: _phoneSteps,
+          count: _numImages,
+          initImage: _reference,
+          strength: double.parse((1.0 - 0.8 * _referenceStrength).toStringAsFixed(3)),
+          backend: settings.mobileBackend,
+        )
+        .catchError((Object _) => <GalleryItem>[]); // the error is shown by the job panel
+    if (!mounted) return;
+    setState(() => _results = items);
+    if (items.isNotEmpty) settings.impact();
+    settings.refreshDevice();
+  }
+
+  /// On-device sizes: multiples of 64 around the model's native 512x512 area.
+  (int, int) _phoneSize() {
+    if (_aspect < 0 && _customW != null && _customH != null) {
+      final ar = _customW! / _customH!;
+      int snap(double v) => ((v / 64).round() * 64).clamp(256, 768);
+      return (snap(sqrt(512 * 512 * ar)), snap(sqrt(512 * 512 / ar)));
+    }
+    return OnDeviceEngine.sizes[aspects[_aspect].ratio] ?? (512, 512);
+  }
+
+  Widget _engineSwitch(SettingsStore settings) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ListenableBuilder(
+        listenable: _job,
+        builder: (context, _) => SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'phone', icon: Icon(Icons.phone_android_outlined), label: Text('On this phone')),
+            ButtonSegment(value: 'server', icon: Icon(Icons.dns_outlined), label: Text('PC server')),
+          ],
+          selected: {settings.engine},
+          showSelectedIcon: false,
+          onSelectionChanged: _job.busy
+              ? null
+              : (v) {
+                  settings.tap();
+                  settings.setEngine(v.first);
+                  if (v.first == 'server') _refreshServerLists();
+                },
+        ),
+      ),
+    );
+  }
+
+  Widget _phoneOptions(ThemeData t, Color muted) {
+    final (w, h) = _phoneSize();
+    return Glass(
+      padding: EdgeInsets.zero,
+      child: Column(children: [
+        ListTile(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: const Text('Advanced settings'),
+          subtitle: Text('$w x $h  ·  $_phoneSteps steps  ·  ${modelName('sd15_mobile')}',
+              style: TextStyle(color: muted)),
+          trailing: AnimatedRotation(
+              turns: _advanced ? 0.5 : 0, duration: const Duration(milliseconds: 200), child: const Icon(Icons.expand_more)),
+          onTap: () => setState(() => _advanced = !_advanced),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+          child: !_advanced
+              ? const SizedBox(width: double.infinity)
+              : Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    LabeledSlider(
+                      label: 'Images',
+                      value: _numImages.toDouble(),
+                      min: 1,
+                      max: 4,
+                      divisions: 3,
+                      format: (v) => '${v.round()}',
+                      onChanged: (v) => setState(() => _numImages = v.round()),
+                    ),
+                    LabeledSlider(
+                      label: 'Steps',
+                      value: _phoneSteps.toDouble(),
+                      min: 2,
+                      max: 8,
+                      divisions: 6,
+                      format: (v) => '${v.round()}',
+                      onChanged: (v) => setState(() => _phoneSteps = v.round()),
+                    ),
+                    Text('4 steps is the sweet spot for this distilled model; each extra step costs one more UNet pass.',
+                        style: t.textTheme.bodySmall?.copyWith(color: muted)),
+                    const SizedBox(height: 12),
+                    Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _seed,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          decoration: const InputDecoration(labelText: 'Seed', hintText: 'Random'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filledTonal(
+                        tooltip: 'Random seed',
+                        onPressed: () => setState(() => _seed.text = '${Random().nextInt(1 << 31)}'),
+                        icon: const Icon(Icons.casino_outlined),
+                      ),
+                      IconButton(
+                        tooltip: 'Clear seed',
+                        onPressed: () => setState(_seed.clear),
+                        icon: const Icon(Icons.backspace_outlined),
+                      ),
+                    ]),
+                    if (_reference != null)
+                      LabeledSlider(
+                        label: 'Reference',
+                        value: _referenceStrength,
+                        min: 0.05,
+                        max: 0.95,
+                        format: (v) => '${(v * 100).round()}%',
+                        onChanged: (v) => setState(() => _referenceStrength = v),
+                      ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Runs fully offline: Stable Diffusion 1.5 with LCM distillation, 8-bit weights and the TAESD '
+                      'decoder. Negative prompts, guidance, LoRA adapters and correction passes need the PC server.',
+                      style: t.textTheme.bodySmall?.copyWith(color: muted),
+                    ),
+                  ]),
+                ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _phoneEngineCard(SettingsStore s, ThemeData t, Color muted) {
+    final d = s.device;
+    final installed = d?.installed == true;
+    return Glass(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          const Icon(Icons.phone_android_outlined),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(installed ? d!.name : 'On-device model not installed', style: t.textTheme.titleMedium),
+          ),
+        ]),
+        if (d != null && d.ramTotalMb > 0) ...[
+          const SizedBox(height: 8),
+          Text(
+            '${d.device}  ·  RAM ${d.ramSummary}${d.loaded ? '  ·  model loaded' : ''}',
+            style: t.textTheme.bodySmall?.copyWith(color: muted),
+          ),
+          const SizedBox(height: 4),
+          Text('CPU: ${d.cpuSummary}', style: t.textTheme.bodySmall?.copyWith(color: muted)),
+          Text('GPU: ${d.gpuSummary}', style: t.textTheme.bodySmall?.copyWith(color: muted)),
+          Text('NPU: ${d.npuSummary}', style: t.textTheme.bodySmall?.copyWith(color: muted)),
+          if (d.backendSummary.isNotEmpty)
+            Text('Engine: ${d.backendSummary}', style: t.textTheme.bodySmall?.copyWith(color: muted)),
+        ],
+        const SizedBox(height: 12),
+        OutlinedButton(onPressed: () => context.read<AppState>().go(3), child: const Text('On-device settings')),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<SettingsStore>();
+    final phone = settings.onPhone;
     final gallery = context.watch<GalleryStore>();
     final t = Theme.of(context);
     final muted = t.colorScheme.onSurfaceVariant;
@@ -241,9 +433,18 @@ class _CreateScreenState extends State<CreateScreen> {
                   child: Row(children: [
                     Expanded(child: Text('Create', style: t.textTheme.headlineSmall)),
                     ConnectionPill(
-                      status: settings.status,
-                      label: _statusLabel(settings),
+                      status: phone
+                          ? (settings.device?.installed == true ? ConnectionStatus.online : ConnectionStatus.offline)
+                          : settings.status,
+                      label: phone
+                          ? (settings.device?.installed == true ? 'On this phone' : 'Model not installed')
+                          : _statusLabel(settings),
                       onTap: () {
+                        if (phone) {
+                          settings.refreshDevice();
+                          if (settings.device?.installed != true) context.read<AppState>().go(3);
+                          return;
+                        }
                         settings.refreshConnection().then((_) => _refreshServerLists());
                         if (settings.status != ConnectionStatus.online) context.read<AppState>().go(3);
                       },
@@ -254,6 +455,7 @@ class _CreateScreenState extends State<CreateScreen> {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
                 sliver: SliverList.list(children: [
+                  if (OnDeviceEngine.supported) _engineSwitch(settings),
                   _promptCard(t, muted),
                   const SectionLabel('Style'),
                   ChoicePills<String>(
@@ -278,41 +480,43 @@ class _CreateScreenState extends State<CreateScreen> {
                       _aspect = v;
                     }),
                   ),
-                  const SectionLabel('Quality'),
-                  SegmentedButton<String>(
-                    segments: [for (final m in modes) ButtonSegment(value: m.id, label: Text(m.label))],
-                    selected: {_mode},
-                    showSelectedIcon: false,
-                    onSelectionChanged: (s) => setState(() {
-                      settings.tap();
-                      _mode = s.first;
-                    }),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
-                    child: Text(modes.firstWhere((m) => m.id == _mode).detail,
-                        style: t.textTheme.bodySmall?.copyWith(color: muted)),
-                  ),
-                  const SectionLabel('Output size'),
-                  ChoicePills<int?>(
-                    values: [for (final r in resolutions) r.$2],
-                    selected: _resolution,
-                    label: (v) => resolutions.firstWhere((r) => r.$2 == v).$1,
-                    onSelected: (v) => setState(() => _resolution = v),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
-                    child: Text(
-                      _resolution == null
-                          ? 'Native: each model\'s own generation resolution.'
-                          : (_mode == 'ultra'
-                              ? 'Above native resolution: Lanczos resize + SD 1.5 tiled generative refinement.'
-                              : 'Above native resolution: ordinary resize only. Choose Ultra for generative refinement.'),
-                      style: t.textTheme.bodySmall?.copyWith(color: muted),
+                  if (!phone) ...[
+                    const SectionLabel('Quality'),
+                    SegmentedButton<String>(
+                      segments: [for (final m in modes) ButtonSegment(value: m.id, label: Text(m.label))],
+                      selected: {_mode},
+                      showSelectedIcon: false,
+                      onSelectionChanged: (s) => setState(() {
+                        settings.tap();
+                        _mode = s.first;
+                      }),
                     ),
-                  ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+                      child: Text(modes.firstWhere((m) => m.id == _mode).detail,
+                          style: t.textTheme.bodySmall?.copyWith(color: muted)),
+                    ),
+                    const SectionLabel('Output size'),
+                    ChoicePills<int?>(
+                      values: [for (final r in resolutions) r.$2],
+                      selected: _resolution,
+                      label: (v) => resolutions.firstWhere((r) => r.$2 == v).$1,
+                      onSelected: (v) => setState(() => _resolution = v),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 8, 6, 0),
+                      child: Text(
+                        _resolution == null
+                            ? 'Native: each model\'s own generation resolution.'
+                            : (_mode == 'ultra'
+                                ? 'Above native resolution: Lanczos resize + SD 1.5 tiled generative refinement.'
+                                : 'Above native resolution: ordinary resize only. Choose Ultra for generative refinement.'),
+                        style: t.textTheme.bodySmall?.copyWith(color: muted),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
-                  _advancedSection(t, muted),
+                  if (phone) _phoneOptions(t, muted) else _advancedSection(t, muted),
                   const SizedBox(height: 18),
                   ListenableBuilder(
                     listenable: _job,
@@ -355,7 +559,7 @@ class _CreateScreenState extends State<CreateScreen> {
                   const SectionLabel('Inspiration'),
                   _inspiration(gallery, t, muted),
                   const SectionLabel('Engine'),
-                  _engineCard(settings, t, muted),
+                  if (phone) _phoneEngineCard(settings, t, muted) else _engineCard(settings, t, muted),
                   const SizedBox(height: 120),
                 ]),
               ),

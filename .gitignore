@@ -21,3 +21,8 @@ app/pubspec.lock
 .acige/
 models_cache/
 outputs/
+
+# On-device model pack (~1.1 GB, built by server/scripts/build_mobile_pack.py) and 1.24 GB APK (published on GitHub Releases)
+app/packages/acige_ondevice/android/src/main/assets/
+releases/acige-studio-ondevice*.apk
+server/build/

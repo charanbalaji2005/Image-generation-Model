@@ -1,3 +1,4 @@
+import 'package:acige_ondevice/acige_ondevice.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,8 @@ class SettingsStore extends ChangeNotifier {
     haptics = _prefs.getBool('haptics') ?? true;
     stripMetadataOnExport = _prefs.getBool('strip_metadata') ?? true;
     defaultMode = _prefs.getString('default_mode') ?? 'balanced';
+    engine = OnDeviceEngine.supported ? (_prefs.getString('engine') ?? 'phone') : 'server';
+    mobileBackend = _prefs.getString('mobile_backend') ?? 'auto';
     _rebuildClient();
   }
 
@@ -28,6 +31,13 @@ class SettingsStore extends ChangeNotifier {
   late bool haptics;
   late bool stripMetadataOnExport;
   late String defaultMode;
+
+  /// 'phone' (on-device model) or 'server' (ACIGE server on the LAN).
+  late String engine;
+
+  /// 'auto', 'nnapi', or 'cpu' for on-device ONNX Runtime execution.
+  late String mobileBackend;
+  OnDeviceStatus? device;
   late ApiClient api;
 
   ConnectionStatus status = ConnectionStatus.unknown;
@@ -35,6 +45,33 @@ class SettingsStore extends ChangeNotifier {
   Map<String, dynamic>? system;
 
   bool get paired => _token != null;
+
+  bool get onPhone => engine == 'phone' && OnDeviceEngine.supported;
+
+  Future<void> setEngine(String v) async {
+    engine = v;
+    await _prefs.setString('engine', v);
+    notifyListeners();
+    if (v == 'phone') await refreshDevice();
+  }
+
+  Future<void> setMobileBackend(String v) async {
+    mobileBackend = v;
+    await _prefs.setString('mobile_backend', v);
+    notifyListeners();
+    await refreshDevice();
+  }
+
+  /// Reads the on-device model pack and hardware probe status. Never throws.
+  Future<void> refreshDevice() async {
+    if (!OnDeviceEngine.supported) return;
+    try {
+      device = await OnDeviceEngine.instance.status(backend: mobileBackend);
+    } catch (_) {
+      device = null;
+    }
+    notifyListeners();
+  }
 
   void _rebuildClient() {
     api = ApiClient(baseUrl: serverUrl, token: _token);

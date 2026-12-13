@@ -19,6 +19,8 @@ dependencies:
   share_plus: ^13.3.1
   gal: ^3.0.1
   image: ^4.13.1
+  acige_ondevice:
+    path: packages/acige_ondevice
 
 dev_dependencies:
   flutter_test:
