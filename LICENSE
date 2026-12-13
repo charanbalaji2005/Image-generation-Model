@@ -1,0 +1,6 @@
+Apache License 2.0 applies to the ACIGE source code in this repository.
+
+Model weights are NOT included. Each model is downloaded from its official repository under its own
+licence (CreativeML OpenRAIL-M for Stable Diffusion 1.5, OpenRAIL++ for PixArt-Alpha, MIT for
+Würstchen v2, the NVIDIA/Gemma terms for Sana 0.6B). Check each licence before use; the
+`models plan` command prints the licence recorded on each model card.

@@ -1,0 +1,29 @@
+name: acige_studio
+description: ACIGE Studio - AI image creation and editing app for the local four-model ACIGE engine.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.11.0 <4.0.0"
+  flutter: ">=3.41.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  provider: ^6.1.5
+  http: ^1.6.0
+  web_socket_channel: ^3.0.3
+  shared_preferences: ^2.5.3
+  path_provider: ^2.1.5
+  file_picker: ^13.6.1
+  share_plus: ^13.3.1
+  gal: ^3.0.1
+  image: ^4.13.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
